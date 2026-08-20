@@ -1,5 +1,5 @@
 use cosmic::app::Core;
-use cosmic::iced::widget::{column, container, horizontal_space, row, scrollable};
+use cosmic::iced::widget::{column, container, row, scrollable};
 use cosmic::iced::{Alignment, Background, ContentFit, Length, Subscription};
 use cosmic::widget::button::{self, Style as ButtonStyle};
 use cosmic::widget::{self, icon, settings, text, toggler};
@@ -674,7 +674,7 @@ impl SettingsApp {
             let item_content = row![
                 icon::from_name(entry.icon.as_str()).size(20).symbolic(true),
                 text::body(&entry.name),
-                horizontal_space(),
+                cosmic::iced::widget::Space::new().width(Length::Fill),
             ]
             .spacing(space_xxs)
             .align_y(Alignment::Center);
@@ -897,7 +897,7 @@ impl SettingsApp {
 
                         sec = sec.add(settings::flex_item(
                             &item.label,
-                            widget::row()
+                            widget::Row::new()
                                 .spacing(8)
                                 .align_y(Alignment::Center)
                                 .push(text::body(value_label))
@@ -964,7 +964,7 @@ impl SettingsApp {
                                     let cosmic = theme.cosmic();
                                     container::Style {
                                         background: Some(Background::Color(
-                                            cosmic.primary.component.base.into(),
+                                            cosmic.primary(false).component.base.into(),
                                         )),
                                         border: cosmic::iced::Border {
                                             radius: cosmic.corner_radii.radius_s.into(),
@@ -1169,7 +1169,7 @@ impl SettingsApp {
                     let cosmic = theme.cosmic();
                     container::Style {
                         background: Some(Background::Color(
-                            cosmic.primary.component.base.into(),
+                            cosmic.primary(false).component.base.into(),
                         )),
                         border: cosmic::iced::Border {
                             radius: cosmic.corner_radii.radius_s.into(),
@@ -1302,7 +1302,7 @@ fn nav_active_style() -> cosmic::theme::Button {
         let cosmic = theme.cosmic();
         let mut s = ButtonStyle::new();
         s.background = Some(Background::Color(
-            cosmic.primary.component.hover.into(),
+            cosmic.primary(false).component.hover.into(),
         ));
         s.text_color = Some(cosmic.accent_text_color().into());
         s.icon_color = Some(cosmic.accent_text_color().into());
@@ -1328,8 +1328,8 @@ fn nav_inactive_style() -> cosmic::theme::Button {
         let cosmic = theme.cosmic();
         let mut s = ButtonStyle::new();
         s.background = None;
-        s.text_color = Some(cosmic.background.on.into());
-        s.icon_color = Some(cosmic.background.on.into());
+        s.text_color = Some(cosmic.background(false).on.into());
+        s.icon_color = Some(cosmic.background(false).on.into());
         s.border_radius = cosmic.corner_radii.radius_xl.into();
         if focused {
             s.outline_width = 1.0;
@@ -1343,7 +1343,7 @@ fn nav_inactive_style() -> cosmic::theme::Button {
         let cosmic = theme.cosmic();
         let mut s = style(focused, theme);
         s.background = Some(Background::Color(
-            cosmic.primary.component.base.into(),
+            cosmic.primary(false).component.base.into(),
         ));
         s
     }
