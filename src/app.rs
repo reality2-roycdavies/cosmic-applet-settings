@@ -144,6 +144,12 @@ pub struct SettingsApp {
     // Pre-computed display data for widgets that borrow (dropdown, text_input)
     dropdown_labels: Vec<Vec<String>>,
     text_displays: Vec<String>,
+    /// Slider being dragged: its value is applied on release, and refreshes
+    /// leave it alone until then.
+    slider_dragging: Option<String>,
+    /// Numbers being typed into the box beside a slider, by setting key.
+    /// Applied on Enter or when the box loses focus.
+    number_edits: HashMap<String, String>,
     // Confirmation state for destructive actions
     pending_confirm: Option<PendingConfirm>,
     // Debounce: auto-commit text edits after a pause in typing
@@ -170,7 +176,10 @@ pub enum Message {
     TextEditing(String, String),
     TextUnfocused(String),
     AutoFlushTextEdits,
-    SliderChanged(String, f64),
+    SliderChanged(String, serde_json::Value),
+    SliderReleased(String),
+    NumberEditing(String, String),
+    NumberCommit(String),
     DropdownSelected(String, usize, Vec<SelectOption>),
 }
 
@@ -240,6 +249,8 @@ impl Application for SettingsApp {
             last_loaded_idx: None,
             dropdown_labels: Vec::new(),
             text_displays: Vec::new(),
+            slider_dragging: None,
+            number_edits: HashMap::new(),
             pending_confirm: None,
             last_text_edit_time: None,
         };
@@ -354,6 +365,8 @@ impl Application for SettingsApp {
                     self.current_schema = None;
                     self.local_values.clear();
                     self.text_edits.clear();
+                    self.slider_dragging = None;
+                    self.number_edits.clear();
                     self.status_message.clear();
                     self.last_loaded_idx = Some(idx);
                     self.pending_confirm = None;
@@ -402,9 +415,13 @@ impl Application for SettingsApp {
 
             Message::RefreshSchemaLoaded(result) => {
                 if let Ok(schema) = result {
-                    // Update local_values from refreshed schema
+                    // Update local_values from refreshed schema, except for a
+                    // slider that is being dragged right now.
                     for section in &schema.sections {
                         for item in &section.items {
+                            if self.slider_dragging.as_deref() == Some(item.key.as_str()) {
+                                continue;
+                            }
                             self.local_values
                                 .insert(item.key.clone(), item.value.clone());
                         }
@@ -438,9 +455,11 @@ impl Application for SettingsApp {
                     Ok(msg) => self.status_message = msg.clone(),
                     Err(e) => self.status_message = format!("Error: {e}"),
                 }
-                // Re-describe to get fresh values
-                let idx = self.selected;
-                return Task::done(Action::App(Message::LoadSchema(idx)));
+                // Re-describe to get fresh values. This refreshes in place:
+                // a full reload swaps the page for "Loading settings..." for a
+                // moment, which destroys the widgets and with them the text
+                // cursor or slider drag the user is in the middle of.
+                return Task::done(Action::App(Message::RefreshSchema));
             }
 
             Message::ActionTriggered(action_id) => {
@@ -564,13 +583,33 @@ impl Application for SettingsApp {
             }
 
             Message::SliderChanged(key, value) => {
-                self.local_values
-                    .insert(key.clone(), serde_json::Value::from(value));
-                // Apply slider changes immediately
-                return Task::done(Action::App(Message::SettingChanged(
-                    key,
-                    serde_json::Value::from(value),
-                )));
+                // Only move the slider here; the value is applied on release
+                // so a drag is not one applet invocation per step.
+                self.local_values.insert(key.clone(), value);
+                self.slider_dragging = Some(key);
+            }
+
+            Message::NumberEditing(key, text) => {
+                self.number_edits.insert(key, text);
+            }
+
+            Message::NumberCommit(key) => {
+                // Sent on Enter and whenever a number box loses focus; only a
+                // box that was actually typed in has something to apply.
+                if let Some(text) = self.number_edits.remove(&key) {
+                    if let Some(value) = self.parse_number(&key, &text) {
+                        self.local_values.insert(key.clone(), value.clone());
+                        return Task::done(Action::App(Message::SettingChanged(key, value)));
+                    }
+                    self.status_message = format!("\"{}\" is not a number", text.trim());
+                }
+            }
+
+            Message::SliderReleased(key) => {
+                self.slider_dragging = None;
+                if let Some(value) = self.local_values.get(&key).cloned() {
+                    return Task::done(Action::App(Message::SettingChanged(key, value)));
+                }
             }
 
             Message::DropdownSelected(key, idx, options) => {
@@ -587,6 +626,31 @@ impl Application for SettingsApp {
 }
 
 impl SettingsApp {
+    /// Turn typed text into a value for the numeric setting `key`: the unit
+    /// may be typed or left out, and the result is kept within the setting's
+    /// range. Whole-number settings are rounded.
+    fn parse_number(&self, key: &str, text: &str) -> Option<serde_json::Value> {
+        let item = self
+            .current_schema
+            .as_ref()?
+            .sections
+            .iter()
+            .flat_map(|s| s.items.iter())
+            .find(|i| i.key == key)?;
+        let unit = item.unit.as_deref().unwrap_or("");
+        let text = text.trim();
+        let text = text.strip_suffix(unit).unwrap_or(text).trim().replace(',', ".");
+        let typed: f64 = text.parse().ok().filter(|v: &f64| v.is_finite())?;
+        let min = item.min.unwrap_or(0.0);
+        let max = item.max.unwrap_or(100.0);
+        let value = typed.clamp(min, max);
+        Some(if item.item_type == "number" {
+            serde_json::Value::from(value.round() as i64)
+        } else {
+            serde_json::Value::from(value)
+        })
+    }
+
     /// Dispatch an action to the applet CLI.
     /// Flushes any pending text edits first so unsaved typing is committed
     /// before the action runs.
@@ -878,7 +942,10 @@ impl SettingsApp {
                         dd_idx += 1;
                     }
 
-                    "slider" => {
+                    // "number" is a whole-number setting: same control, but the
+                    // value is sent as an integer.
+                    "slider" | "number" => {
+                        let integer = item.item_type == "number";
                         let value = self
                             .local_values
                             .get(&item.key)
@@ -889,24 +956,52 @@ impl SettingsApp {
                         let step = item.step.unwrap_or(1.0);
                         let unit = item.unit.as_deref().unwrap_or("");
                         let key = item.key.clone();
-                        let value_label = if step >= 1.0 {
-                            format!("{}{}", value as i64, unit)
-                        } else {
-                            format!("{:.1}{}", value, unit)
-                        };
+                        let release_key = item.key.clone();
+                        // The value can be typed as well as dragged. While
+                        // typing, the box shows the text as typed.
+                        let shown = self.number_edits.get(&item.key).cloned().unwrap_or_else(|| {
+                            if value.fract() == 0.0 {
+                                format!("{}", value as i64)
+                            } else {
+                                format!("{:.2}", value)
+                                    .trim_end_matches('0')
+                                    .trim_end_matches('.')
+                                    .to_string()
+                            }
+                        });
+                        let edit_key = item.key.clone();
+                        let submit_key = item.key.clone();
+                        let unfocus_key = item.key.clone();
 
                         sec = sec.add(settings::flex_item(
                             &item.label,
                             widget::Row::new()
                                 .spacing(8)
                                 .align_y(Alignment::Center)
-                                .push(text::body(value_label))
+                                .push(
+                                    cosmic::widget::text_input("", shown)
+                                        .on_input(move |v| {
+                                            Message::NumberEditing(edit_key.clone(), v)
+                                        })
+                                        .on_submit(move |_| {
+                                            Message::NumberCommit(submit_key.clone())
+                                        })
+                                        .on_unfocus(Message::NumberCommit(unfocus_key))
+                                        .width(Length::Fixed(80.0)),
+                                )
+                                .push(text::body(unit))
                                 .push(
                                     cosmic::widget::slider(min..=max, value, move |v| {
                                         let rounded = (v / step).round() * step;
-                                        Message::SliderChanged(key.clone(), rounded)
+                                        let value = if integer {
+                                            serde_json::Value::from(rounded as i64)
+                                        } else {
+                                            serde_json::Value::from(rounded)
+                                        };
+                                        Message::SliderChanged(key.clone(), value)
                                     })
                                     .step(step)
+                                    .on_release(Message::SliderReleased(release_key))
                                     .width(Length::Fill),
                                 ),
                         ));

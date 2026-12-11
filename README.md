@@ -10,7 +10,7 @@ A unified settings application for custom COSMIC desktop applets. Provides a sin
 
 - **Dynamic Discovery**: Automatically finds registered applets via JSON descriptor files
 - **Inline Settings**: Renders applet configuration directly — no separate windows needed
-- **Rich Widget Protocol**: Supports toggle, select, slider, text, info, image preview, and scrollable list widgets
+- **Rich Widget Protocol**: Supports toggle, select, slider, number, text, info, image preview, and scrollable list widgets
 - **Per-Item Actions**: List items can have their own action buttons (e.g. Apply, Delete)
 - **Confirmation Flow**: Destructive actions show inline Confirm/Cancel before executing
 - **Live Refresh**: Applets can specify a refresh interval for automatic UI updates (e.g. timer status)
@@ -92,7 +92,8 @@ The `--settings-describe` output defines the full UI:
 |------|-------------|
 | `toggle` | Boolean on/off switch |
 | `select` | Dropdown with predefined options |
-| `slider` | Numeric range with step and unit |
+| `slider` | Numeric range with step and unit; the value can be dragged or typed |
+| `number` | Whole number with `min` and `max`; shown like a slider and sent as an integer |
 | `text` | Text input with placeholder and submit-on-enter |
 | `info` | Read-only label/value display |
 | `image` | Image preview with configurable height, card-styled container |
