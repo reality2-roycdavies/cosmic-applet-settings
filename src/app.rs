@@ -69,6 +69,10 @@ pub struct SchemaItem {
     pub unit: Option<String>,
     #[serde(default)]
     pub placeholder: Option<String>,
+    /// For "text": a secret such as an API key. Shown masked, and only saved
+    /// on Enter or when the field loses focus, never while typing.
+    #[serde(default)]
+    pub secure: bool,
     #[serde(default)]
     pub visible_when: Option<Condition>,
     #[serde(default)]
@@ -557,9 +561,20 @@ impl Application for SettingsApp {
                         self.last_text_edit_time = None;
                         if let Some(entry) = self.applets.get(self.selected).cloned() {
                             let binary = extract_binary(&entry.settings_cmd);
-                            let pending: Vec<(String, String)> = self
+                            // Secrets are not saved while they are being typed.
+                            let secure = self.secure_keys();
+                            let keys: Vec<String> = self
                                 .text_edits
-                                .drain()
+                                .keys()
+                                .filter(|k| !secure.contains(*k))
+                                .cloned()
+                                .collect();
+                            if keys.is_empty() {
+                                return Task::none();
+                            }
+                            let pending: Vec<(String, String)> = keys
+                                .into_iter()
+                                .filter_map(|k| self.text_edits.remove(&k).map(|v| (k, v)))
                                 .map(|(k, v)| {
                                     (k, serde_json::Value::String(v).to_string())
                                 })
@@ -626,6 +641,17 @@ impl Application for SettingsApp {
 }
 
 impl SettingsApp {
+    /// Keys of the text settings marked as secrets in the current schema.
+    fn secure_keys(&self) -> std::collections::HashSet<String> {
+        self.current_schema
+            .iter()
+            .flat_map(|schema| schema.sections.iter())
+            .flat_map(|section| section.items.iter())
+            .filter(|item| item.secure)
+            .map(|item| item.key.clone())
+            .collect()
+    }
+
     /// Turn typed text into a value for the numeric setting `key`: the unit
     /// may be typed or left out, and the result is kept within the setting's
     /// range. Whole-number settings are rounded.
@@ -1017,7 +1043,10 @@ impl SettingsApp {
 
                         sec = sec.add(settings::item(
                             &item.label,
-                            cosmic::widget::text_input(placeholder, display)
+                            {
+                                let input = cosmic::widget::text_input(placeholder, display);
+                                if item.secure { input.password() } else { input }
+                            }
                                 .on_input(move |v| {
                                     Message::TextEditing(key.clone(), v)
                                 })

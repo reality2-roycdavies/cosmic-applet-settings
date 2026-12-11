@@ -94,7 +94,7 @@ The `--settings-describe` output defines the full UI:
 | `select` | Dropdown with predefined options |
 | `slider` | Numeric range with step and unit; the value can be dragged or typed |
 | `number` | Whole number with `min` and `max`; shown like a slider and sent as an integer |
-| `text` | Text input with placeholder and submit-on-enter |
+| `text` | Text input with placeholder and submit-on-enter. With `"secure": true` the field is masked and saved only on Enter or when it loses focus (for API keys and other secrets) |
 | `info` | Read-only label/value display |
 | `image` | Image preview with configurable height, card-styled container |
 | `list` | Scrollable list of items with thumbnails and per-item action buttons |
