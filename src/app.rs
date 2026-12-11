@@ -350,15 +350,26 @@ impl Application for SettingsApp {
             }
 
             Message::CheckIpc => {
+                // Each message is another launch of the settings app handing
+                // over to this one: show the applet it asked for, if any, and
+                // come to the front.
+                let mut requested = false;
+                let mut load = None;
                 while let Ok(applet_id) = self.ipc_rx.try_recv() {
-                    if !applet_id.is_empty() {
-                        if let Some(idx) =
-                            self.applets.iter().position(|a| a.applet_id == applet_id)
-                        {
-                            self.selected = idx;
-                            return Task::done(Action::App(Message::LoadSchema(idx)));
-                        }
+                    requested = true;
+                    if let Some(idx) =
+                        self.applets.iter().position(|a| a.applet_id == applet_id)
+                    {
+                        load = Some(idx);
                     }
+                }
+                if requested {
+                    let mut tasks = vec![self.raise_window()];
+                    if let Some(idx) = load {
+                        self.selected = idx;
+                        tasks.push(Task::done(Action::App(Message::LoadSchema(idx))));
+                    }
+                    return Task::batch(tasks);
                 }
             }
 
@@ -641,6 +652,17 @@ impl Application for SettingsApp {
 }
 
 impl SettingsApp {
+    /// Bring the window to the front and focus it. A Wayland window cannot
+    /// simply raise itself: it asks the compositor for an activation token
+    /// and activates itself with it, which also restores it when minimised.
+    fn raise_window(&self) -> Task<Action<Message>> {
+        use cosmic::iced::platform_specific::shell::commands::activation::request_token;
+
+        request_token(Some(APP_ID.to_string()), self.core.main_window_id()).and_then(|token| {
+            Task::done(Action::Cosmic(cosmic::app::Action::Activate(token)))
+        })
+    }
+
     /// Keys of the text settings marked as secrets in the current schema.
     fn secure_keys(&self) -> std::collections::HashSet<String> {
         self.current_schema
