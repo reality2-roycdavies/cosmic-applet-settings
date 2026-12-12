@@ -1,8 +1,10 @@
+use crate::detection::Placement;
 use cosmic::app::Core;
 use cosmic::iced::widget::{column, container, row, scrollable};
 use cosmic::iced::{Alignment, Background, ContentFit, Length, Subscription};
 use cosmic::widget::button::{self, Style as ButtonStyle};
 use cosmic::widget::{self, icon, settings, text, toggler};
+use cosmic::ApplicationExt;
 use cosmic::{Action, Application, Element, Task};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -24,6 +26,10 @@ pub struct AppletEntry {
     pub icon: String,
     pub applet_id: String,
     pub settings_cmd: String,
+    pub protocol_version: Option<u32>,
+    pub version: Option<String>,
+    pub developer: Option<String>,
+    pub repository: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -126,15 +132,28 @@ struct PendingConfirm {
     message: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Overview,
+    Discover,
+    About,
+    Applet(usize),
+}
+
 pub struct AppFlags {
     pub initial_applet_id: Option<String>,
-    pub active_applets: Vec<AppletEntry>,
+    pub applets: Vec<AppletEntry>,
     pub socket_path: PathBuf,
 }
 
 pub struct SettingsApp {
     core: Core,
-    selected: usize,
+    page: Page,
+    compact: bool,
+    placement: Placement,
+    // Ignore subprocess results belonging to a page the user has left.
+    generation: u64,
+    link_error: Option<String>,
     applets: Vec<AppletEntry>,
     ipc_rx: std::sync::mpsc::Receiver<String>,
     // Inline settings state
@@ -144,7 +163,6 @@ pub struct SettingsApp {
     local_values: HashMap<String, serde_json::Value>,
     text_edits: HashMap<String, String>,
     status_message: String,
-    last_loaded_idx: Option<usize>,
     // Pre-computed display data for widgets that borrow (dropdown, text_input)
     dropdown_labels: Vec<Vec<String>>,
     text_displays: Vec<String>,
@@ -162,21 +180,22 @@ pub struct SettingsApp {
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    SelectApplet(usize),
+    Navigate(Page),
+    OpenLink(String),
+    LinkOpened(u64, Result<(), String>),
     OpenSettings(usize),
     CheckIpc,
     // Inline settings protocol
-    LoadSchema(usize),
-    SchemaLoaded(usize, Result<SettingsSchema, String>),
+    SchemaLoaded(u64, Result<SettingsSchema, String>),
     RefreshSchema,
-    RefreshSchemaLoaded(Result<SettingsSchema, String>),
+    RefreshSchemaLoaded(u64, Result<SettingsSchema, String>),
     SettingChanged(String, serde_json::Value),
-    SettingApplied(Result<String, String>),
+    SettingApplied(u64, Result<String, String>),
     ActionTriggered(String),
     ItemActionTriggered(String, String),
     ConfirmAction,
     CancelConfirm,
-    ActionCompleted(Result<String, String>),
+    ActionCompleted(u64, Result<String, String>),
     TextEditing(String, String),
     TextUnfocused(String),
     AutoFlushTextEdits,
@@ -206,13 +225,9 @@ impl Application for SettingsApp {
         let selected = flags
             .initial_applet_id
             .as_ref()
-            .and_then(|id| {
-                flags
-                    .active_applets
-                    .iter()
-                    .position(|a| a.applet_id == *id)
-            })
-            .unwrap_or(0);
+            .and_then(|id| flags.applets.iter().position(|a| a.applet_id == *id))
+            .map(Page::Applet)
+            .unwrap_or(Page::Overview);
 
         let (ipc_tx, ipc_rx) = std::sync::mpsc::channel();
         let sock_path = flags.socket_path;
@@ -227,74 +242,46 @@ impl Application for SettingsApp {
                 }
             };
 
-            for stream in listener.incoming() {
-                if let Ok(mut stream) = stream {
-                    let mut buf = String::new();
-                    let _ = stream.read_to_string(&mut buf);
-                    let _ = ipc_tx.send(buf);
-                    let _ = stream.write_all(b"k");
-                }
+            for mut stream in listener.incoming().flatten() {
+                let mut buf = String::new();
+                let _ = stream.read_to_string(&mut buf);
+                let _ = ipc_tx.send(buf);
+                let _ = stream.write_all(b"k");
             }
         });
 
-        let has_applets = !flags.active_applets.is_empty();
-
-        let app = Self {
-            core,
-            selected,
-            applets: flags.active_applets,
-            ipc_rx,
-            current_schema: None,
-            schema_loading: false,
-            schema_error: None,
-            local_values: HashMap::new(),
-            text_edits: HashMap::new(),
-            status_message: String::new(),
-            last_loaded_idx: None,
-            dropdown_labels: Vec::new(),
-            text_displays: Vec::new(),
-            slider_dragging: None,
-            number_edits: HashMap::new(),
-            pending_confirm: None,
-            last_text_edit_time: None,
-        };
-
-        let task = if has_applets {
-            Task::done(Action::App(Message::LoadSchema(selected)))
-        } else {
-            Task::none()
-        };
-
+        let mut app = Self::new(core, selected, flags.applets, ipc_rx);
+        let task = Task::batch([
+            app.core.main_window_id().map_or_else(Task::none, |id| {
+                app.set_window_title("COSMIC Extras".into(), id)
+            }),
+            app.load_page(),
+        ]);
         (app, task)
     }
 
+    fn on_window_resize(&mut self, id: cosmic::iced::window::Id, width: f32, _: f32) {
+        if self.core.main_window_is(id) {
+            self.compact = width < 760.0;
+        }
+    }
+
     fn header_start(&self) -> Vec<Element<'_, Self::Message>> {
-        vec![text::heading("Applet Settings").into()]
+        vec![text::heading("COSMIC Extras").into()]
     }
 
     fn view(&self) -> Element<'_, Self::Message> {
-        if self.applets.is_empty() {
-            return container(
-                column![
-                    text::title3("No Applets Detected"),
-                    text::body(
-                        "No custom applets are currently active on the panel or dock.\n\
-                         Add an applet to the panel or dock, then reopen this settings app."
-                    ),
-                ]
-                .spacing(12)
-                .align_x(Alignment::Center),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .padding(32)
-            .into();
-        }
-
         let sidebar = self.sidebar_view();
-        let page_content = self.page_view();
+        let mut page_content = column![].spacing(12);
+        if let Some(error) = &self.link_error {
+            page_content = page_content.push(text::body(error));
+        }
+        page_content = page_content.push(match self.page {
+            Page::Overview => self.overview(),
+            Page::Discover => self.discover(),
+            Page::About => self.about(),
+            Page::Applet(idx) => self.page_view(idx),
+        });
 
         row![
             container(sidebar).padding([8, 8, 8, 8]),
@@ -304,6 +291,7 @@ impl Application for SettingsApp {
                     .center_x(Length::Fill)
                     .padding(16),
             )
+            .id("extras-content")
             .width(Length::Fill)
             .height(Length::Fill),
         ]
@@ -335,14 +323,42 @@ impl Application for SettingsApp {
     }
 
     fn update(&mut self, message: Self::Message) -> Task<Action<Self::Message>> {
+        let generation = self.generation;
         match message {
-            Message::SelectApplet(idx) => {
-                if self.selected != idx {
-                    self.selected = idx;
-                    return Task::done(Action::App(Message::LoadSchema(idx)));
+            Message::Navigate(page) => {
+                if page == Page::Overview {
+                    self.applets = crate::scan_registry();
+                    self.placement = Placement::read();
+                } else if page == self.page {
+                    return Task::none();
+                }
+                self.page = page;
+                return self.load_page();
+            }
+            Message::OpenLink(link) => {
+                self.link_error = None;
+                return Task::perform(
+                    async move {
+                        let url = project_url(&link).ok_or("Invalid project URL")?;
+                        let status = tokio::process::Command::new("xdg-open")
+                            .arg(url.as_str())
+                            .status()
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        if status.success() {
+                            Ok(())
+                        } else {
+                            Err("Could not open the link in your browser.".into())
+                        }
+                    },
+                    move |result| Action::App(Message::LinkOpened(generation, result)),
+                );
+            }
+            Message::LinkOpened(id, result) => {
+                if generation == id {
+                    self.link_error = result.err();
                 }
             }
-
             Message::OpenSettings(idx) => {
                 if let Some(entry) = self.applets.get(idx) {
                     launch_settings_cmd(&entry.settings_cmd);
@@ -350,53 +366,27 @@ impl Application for SettingsApp {
             }
 
             Message::CheckIpc => {
-                // Each message is another launch of the settings app handing
-                // over to this one: show the applet it asked for, if any, and
-                // come to the front.
-                let mut requested = false;
-                let mut load = None;
-                while let Ok(applet_id) = self.ipc_rx.try_recv() {
-                    requested = true;
-                    if let Some(idx) =
-                        self.applets.iter().position(|a| a.applet_id == applet_id)
-                    {
-                        load = Some(idx);
-                    }
-                }
-                if requested {
-                    let mut tasks = vec![self.raise_window()];
-                    if let Some(idx) = load {
-                        self.selected = idx;
-                        tasks.push(Task::done(Action::App(Message::LoadSchema(idx))));
-                    }
-                    return Task::batch(tasks);
+                if let Some(id) = self.ipc_rx.try_iter().last() {
+                    let raise = self.raise_window();
+                    let entries = crate::scan_registry();
+                    let page = if id.is_empty() {
+                        Page::Overview
+                    } else if let Some(i) = entries.iter().position(|a| a.applet_id == id) {
+                        Page::Applet(i)
+                    } else {
+                        self.link_error = Some(format!("Unknown applet: {id}"));
+                        return raise;
+                    };
+                    self.applets = entries;
+                    self.placement = Placement::read();
+                    self.page = page;
+                    return Task::batch([raise, self.load_page()]);
                 }
             }
 
-            Message::LoadSchema(idx) => {
-                if let Some(entry) = self.applets.get(idx).cloned() {
-                    self.schema_loading = true;
-                    self.schema_error = None;
-                    self.current_schema = None;
-                    self.local_values.clear();
-                    self.text_edits.clear();
-                    self.slider_dragging = None;
-                    self.number_edits.clear();
-                    self.status_message.clear();
-                    self.last_loaded_idx = Some(idx);
-                    self.pending_confirm = None;
-
-                    let binary = extract_binary(&entry.settings_cmd);
-                    return Task::perform(
-                        async move { run_settings_describe(&binary).await },
-                        move |result| Action::App(Message::SchemaLoaded(idx, result)),
-                    );
-                }
-            }
-
-            Message::SchemaLoaded(idx, result) => {
-                self.schema_loading = false;
-                if idx == self.selected {
+            Message::SchemaLoaded(id, result) => {
+                if id == generation {
+                    self.schema_loading = false;
                     match result {
                         Ok(schema) => {
                             // Populate local_values from schema defaults
@@ -419,16 +409,19 @@ impl Application for SettingsApp {
             }
 
             Message::RefreshSchema => {
-                if let Some(entry) = self.applets.get(self.selected).cloned() {
+                if let Some(entry) = self.current_entry() {
                     let binary = extract_binary(&entry.settings_cmd);
                     return Task::perform(
                         async move { run_settings_describe(&binary).await },
-                        |result| Action::App(Message::RefreshSchemaLoaded(result)),
+                        move |result| Action::App(Message::RefreshSchemaLoaded(generation, result)),
                     );
                 }
             }
 
-            Message::RefreshSchemaLoaded(result) => {
+            Message::RefreshSchemaLoaded(generation, result) => {
+                if generation != self.generation {
+                    return Task::none();
+                }
                 if let Ok(schema) = result {
                     // Update local_values from refreshed schema, except for a
                     // slider that is being dragged right now.
@@ -452,20 +445,21 @@ impl Application for SettingsApp {
                 self.text_edits.remove(&key);
                 self.status_message = format!("Applying {}...", key);
 
-                if let Some(entry) = self.applets.get(self.selected).cloned() {
+                if let Some(entry) = self.current_entry() {
                     let binary = extract_binary(&entry.settings_cmd);
                     let key_clone = key.clone();
                     let value_json = value.to_string();
                     return Task::perform(
-                        async move {
-                            run_settings_set(&binary, &key_clone, &value_json).await
-                        },
-                        move |result| Action::App(Message::SettingApplied(result)),
+                        async move { run_settings_set(&binary, &key_clone, &value_json).await },
+                        move |result| Action::App(Message::SettingApplied(generation, result)),
                     );
                 }
             }
 
-            Message::SettingApplied(result) => {
+            Message::SettingApplied(generation, result) => {
+                if generation != self.generation {
+                    return Task::none();
+                }
                 match &result {
                     Ok(msg) => self.status_message = msg.clone(),
                     Err(e) => self.status_message = format!("Error: {e}"),
@@ -480,7 +474,12 @@ impl Application for SettingsApp {
             Message::ActionTriggered(action_id) => {
                 // Check if this action has a confirm prompt
                 if let Some(ref schema) = self.current_schema {
-                    if let Some(action) = schema.actions.iter().find(|a| a.id == action_id) {
+                    if let Some(action) = schema
+                        .actions
+                        .iter()
+                        .chain(schema.sections.iter().flat_map(|s| &s.actions))
+                        .find(|a| a.id == action_id)
+                    {
                         if let Some(ref confirm_msg) = action.confirm {
                             self.pending_confirm = Some(PendingConfirm {
                                 action_id,
@@ -528,8 +527,7 @@ impl Application for SettingsApp {
 
             Message::ConfirmAction => {
                 if let Some(pending) = self.pending_confirm.take() {
-                    return self
-                        .dispatch_action(&pending.action_id, pending.item_id.as_deref());
+                    return self.dispatch_action(&pending.action_id, pending.item_id.as_deref());
                 }
             }
 
@@ -537,13 +535,15 @@ impl Application for SettingsApp {
                 self.pending_confirm = None;
             }
 
-            Message::ActionCompleted(result) => {
+            Message::ActionCompleted(generation, result) => {
+                if generation != self.generation {
+                    return Task::none();
+                }
                 match &result {
                     Ok(msg) => self.status_message = msg.clone(),
                     Err(e) => self.status_message = format!("Error: {e}"),
                 }
-                let idx = self.selected;
-                return Task::done(Action::App(Message::LoadSchema(idx)));
+                return Task::done(Action::App(Message::RefreshSchema));
             }
 
             Message::TextEditing(key, value) => {
@@ -556,21 +556,19 @@ impl Application for SettingsApp {
                 // Commit this text field immediately when it loses focus
                 if let Some(value) = self.text_edits.remove(&key) {
                     self.last_text_edit_time = None;
-                    return Task::done(Action::App(Message::SettingChanged(
+                    return self.update(Message::SettingChanged(
                         key,
                         serde_json::Value::String(value),
-                    )));
+                    ));
                 }
             }
 
             Message::AutoFlushTextEdits => {
                 // Debounce: commit pending text edits after 1s of no typing
                 if let Some(last_edit) = self.last_text_edit_time {
-                    if last_edit.elapsed() > Duration::from_secs(1)
-                        && !self.text_edits.is_empty()
-                    {
+                    if last_edit.elapsed() > Duration::from_secs(1) && !self.text_edits.is_empty() {
                         self.last_text_edit_time = None;
-                        if let Some(entry) = self.applets.get(self.selected).cloned() {
+                        if let Some(entry) = self.current_entry() {
                             let binary = extract_binary(&entry.settings_cmd);
                             // Secrets are not saved while they are being typed.
                             let secure = self.secure_keys();
@@ -586,22 +584,20 @@ impl Application for SettingsApp {
                             let pending: Vec<(String, String)> = keys
                                 .into_iter()
                                 .filter_map(|k| self.text_edits.remove(&k).map(|v| (k, v)))
-                                .map(|(k, v)| {
-                                    (k, serde_json::Value::String(v).to_string())
-                                })
+                                .map(|(k, v)| (k, serde_json::Value::String(v).to_string()))
                                 .collect();
                             self.status_message = "Saving...".to_string();
                             return Task::perform(
                                 async move {
-                                    let mut last_result =
-                                        Ok("Settings applied".to_string());
+                                    let mut last_result = Ok("Settings applied".to_string());
                                     for (key, value) in pending {
-                                        last_result =
-                                            run_settings_set(&binary, &key, &value).await;
+                                        last_result = run_settings_set(&binary, &key, &value).await;
                                     }
                                     last_result
                                 },
-                                move |result| Action::App(Message::SettingApplied(result)),
+                                move |result| {
+                                    Action::App(Message::SettingApplied(generation, result))
+                                },
                             );
                         }
                     }
@@ -625,7 +621,7 @@ impl Application for SettingsApp {
                 if let Some(text) = self.number_edits.remove(&key) {
                     if let Some(value) = self.parse_number(&key, &text) {
                         self.local_values.insert(key.clone(), value.clone());
-                        return Task::done(Action::App(Message::SettingChanged(key, value)));
+                        return self.update(Message::SettingChanged(key, value));
                     }
                     self.status_message = format!("\"{}\" is not a number", text.trim());
                 }
@@ -634,16 +630,16 @@ impl Application for SettingsApp {
             Message::SliderReleased(key) => {
                 self.slider_dragging = None;
                 if let Some(value) = self.local_values.get(&key).cloned() {
-                    return Task::done(Action::App(Message::SettingChanged(key, value)));
+                    return self.update(Message::SettingChanged(key, value));
                 }
             }
 
             Message::DropdownSelected(key, idx, options) => {
                 if let Some(opt) = options.get(idx) {
-                    return Task::done(Action::App(Message::SettingChanged(
+                    return self.update(Message::SettingChanged(
                         key,
                         serde_json::Value::String(opt.value.clone()),
-                    )));
+                    ));
                 }
             }
         }
@@ -652,15 +648,84 @@ impl Application for SettingsApp {
 }
 
 impl SettingsApp {
+    fn new(
+        core: Core,
+        selected: Page,
+        applets: Vec<AppletEntry>,
+        ipc_rx: std::sync::mpsc::Receiver<String>,
+    ) -> Self {
+        Self {
+            core,
+            page: selected,
+            compact: false,
+            placement: Placement::read(),
+            generation: 0,
+            link_error: None,
+            applets,
+            ipc_rx,
+            current_schema: None,
+            schema_loading: false,
+            schema_error: None,
+            local_values: HashMap::new(),
+            text_edits: HashMap::new(),
+            status_message: String::new(),
+            dropdown_labels: Vec::new(),
+            text_displays: Vec::new(),
+            slider_dragging: None,
+            number_edits: HashMap::new(),
+            pending_confirm: None,
+            last_text_edit_time: None,
+        }
+    }
+
+    fn current_entry(&self) -> Option<&AppletEntry> {
+        match self.page {
+            Page::Applet(idx) => self.applets.get(idx),
+            _ => None,
+        }
+    }
+
+    fn load_page(&mut self) -> Task<Action<Message>> {
+        self.generation += 1;
+        let generation = self.generation;
+        self.link_error = None;
+        self.schema_loading = false;
+        self.current_schema = None;
+        self.schema_error = None;
+        self.local_values.clear();
+        self.text_edits.clear();
+        self.number_edits.clear();
+        self.slider_dragging = None;
+        self.last_text_edit_time = None;
+        self.status_message.clear();
+        self.pending_confirm = None;
+        self.rebuild_display_cache();
+        let top = cosmic::iced::widget::operation::snap_to(
+            "extras-content",
+            scrollable::RelativeOffset::START,
+        );
+        let Some(entry) = self.current_entry() else {
+            return top;
+        };
+        let binary = extract_binary(&entry.settings_cmd);
+        self.schema_loading = true;
+        Task::batch([
+            top,
+            Task::perform(
+                async move { run_settings_describe(&binary).await },
+                move |result| Action::App(Message::SchemaLoaded(generation, result)),
+            ),
+        ])
+    }
+
     /// Bring the window to the front and focus it. A Wayland window cannot
     /// simply raise itself: it asks the compositor for an activation token
     /// and activates itself with it, which also restores it when minimised.
     fn raise_window(&self) -> Task<Action<Message>> {
         use cosmic::iced::platform_specific::shell::commands::activation::request_token;
 
-        request_token(Some(APP_ID.to_string()), self.core.main_window_id()).and_then(|token| {
-            Task::done(Action::Cosmic(cosmic::app::Action::Activate(token)))
-        })
+        request_token(Some(APP_ID.to_string()), self.core.main_window_id())
+            .and_then(|token| Task::done(Action::Cosmic(cosmic::app::Action::Activate(token))))
     }
 
     /// Keys of the text settings marked as secrets in the current schema.
@@ -687,7 +752,11 @@ impl SettingsApp {
             .find(|i| i.key == key)?;
         let unit = item.unit.as_deref().unwrap_or("");
         let text = text.trim();
-        let text = text.strip_suffix(unit).unwrap_or(text).trim().replace(',', ".");
+        let text = text
+            .strip_suffix(unit)
+            .unwrap_or(text)
+            .trim()
+            .replace(',', ".");
         let typed: f64 = text.parse().ok().filter(|v: &f64| v.is_finite())?;
         let min = item.min.unwrap_or(0.0);
         let max = item.max.unwrap_or(100.0);
@@ -702,14 +771,11 @@ impl SettingsApp {
     /// Dispatch an action to the applet CLI.
     /// Flushes any pending text edits first so unsaved typing is committed
     /// before the action runs.
-    fn dispatch_action(
-        &mut self,
-        action_id: &str,
-        item_id: Option<&str>,
-    ) -> Task<Action<Message>> {
+    fn dispatch_action(&mut self, action_id: &str, item_id: Option<&str>) -> Task<Action<Message>> {
+        let generation = self.generation;
         self.status_message = format!("Running {}...", action_id);
 
-        if let Some(entry) = self.applets.get(self.selected).cloned() {
+        if let Some(entry) = self.current_entry() {
             let binary = extract_binary(&entry.settings_cmd);
             let id = action_id.to_string();
             let iid = item_id.map(|s| s.to_string());
@@ -728,7 +794,7 @@ impl SettingsApp {
                     }
                     run_settings_action(&binary, &id, iid.as_deref()).await
                 },
-                |result| Action::App(Message::ActionCompleted(result)),
+                move |result| Action::App(Message::ActionCompleted(generation, result)),
             );
         }
         Task::none()
@@ -759,11 +825,7 @@ impl SettingsApp {
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("")
                                 .to_string();
-                            let display = self
-                                .text_edits
-                                .get(&item.key)
-                                .cloned()
-                                .unwrap_or(stored);
+                            let display = self.text_edits.get(&item.key).cloned().unwrap_or(stored);
                             self.text_displays.push(display);
                         }
                         _ => {}
@@ -773,47 +835,164 @@ impl SettingsApp {
         }
     }
 
+    fn overview(&self) -> Element<'_, Message> {
+        let placed = self
+            .applets
+            .iter()
+            .filter(|a| self.placement.contains(&a.applet_id))
+            .count();
+        let header = settings::item_row(vec![
+            column![
+                text::title1("Overview"),
+                text::body(format!(
+                    "{} registered · {placed} active",
+                    self.applets.len()
+                )),
+            ]
+            .spacing(4)
+            .width(Length::Fill)
+            .into(),
+            button::standard("Refresh")
+                .on_press(Message::Navigate(Page::Overview))
+                .into(),
+        ]);
+        let mut content = vec![header.into()];
+        if self.applets.is_empty() {
+            content.push(text::body("No applets are registered yet. Install a compatible applet and choose Refresh.").into());
+            content.push(
+                button::suggested("Discover applets")
+                    .on_press(Message::Navigate(Page::Discover))
+                    .into(),
+            );
+        }
+        for (active, label) in [
+            (true, "On a panel or dock"),
+            (false, "Other registered applets"),
+        ] {
+            let mut section = settings::section().title(label);
+            let mut any = false;
+            for (i, entry) in self.applets.iter().enumerate() {
+                if self.placement.contains(&entry.applet_id) != active {
+                    continue;
+                }
+                any = true;
+                let mut info = column![text::heading(&entry.name)].spacing(2);
+                if let Some(metadata) = entry.metadata() {
+                    info = info.push(text::caption(metadata));
+                }
+                let location = self.placement.label(&entry.applet_id);
+                if self.compact {
+                    info = info.push(text::caption(location.clone()));
+                }
+                section = section.add(
+                    row![
+                        icon::from_name(entry.icon.as_str()).size(24).symbolic(true),
+                        info.width(Length::Fill),
+                    ]
+                    .push_maybe((!self.compact).then(|| text::caption(location)))
+                    .push(button::standard("Settings").on_press(Message::Navigate(Page::Applet(i))))
+                    .spacing(12)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
+                );
+            }
+            if any {
+                content.push(section.into());
+            }
+        }
+        settings::view_column(content).into()
+    }
+
+    fn applet_details<'a>(&'a self, entry: &'a AppletEntry) -> Element<'a, Message> {
+        let mut caption = self.placement.label(&entry.applet_id);
+        if let Some(metadata) = entry.metadata() {
+            caption = format!("{metadata} · {caption}");
+        }
+        let mut details =
+            row![text::caption(caption).width(Length::Fill)].align_y(Alignment::Center);
+        if let Some(url) = entry.repository.as_deref().and_then(project_url) {
+            details = details.push(button::link("Project").on_press(Message::OpenLink(url.into())));
+        }
+        details.into()
+    }
+
+    fn discover(&self) -> Element<'_, Message> {
+        settings::view_column(vec![
+            text::title1("Discover").into(),
+            text::body("COSMIC Orbit is an independent community catalogue of applets, applications, themes, services and scripts. Links open in your browser.").into(),
+            settings::section()
+                .add(settings::item("Catalogue", web_link("Browse COSMIC Orbit", "https://orbit.system76.com/")))
+                .add(settings::item("For developers", web_link("Submit a project", "https://orbit.system76.com/contribute/")))
+                .into(),
+            text::heading("Using an applet with COSMIC Extras").into(),
+            text::body("Follow the project’s installation instructions. Applets that register with COSMIC Extras appear in Applet Settings after you refresh the overview.").into(),
+            text::body("To place an applet on your desktop, open COSMIC Settings and configure the panel or dock under Desktop.").into(),
+        ]).into()
+    }
+
+    fn about(&self) -> Element<'_, Message> {
+        settings::view_column(vec![
+            text::title1("COSMIC Extras").into(),
+            text::body("Manage settings for community applets on the COSMIC desktop. Any developer can register an applet using the open JSON protocol.").into(),
+            settings::section()
+                .add(settings::item("Version", text::body(env!("CARGO_PKG_VERSION"))))
+                .add(settings::item("Developer", text::body(env!("CARGO_PKG_AUTHORS"))))
+                .add(settings::item("Licence", text::body(env!("CARGO_PKG_LICENSE"))))
+                .add(settings::item("Documentation", web_link("Project on GitHub", env!("CARGO_PKG_REPOSITORY"))))
+                .into(),
+        ]).into()
+    }
+
     fn sidebar_view(&self) -> Element<'_, Message> {
         let spacing = cosmic::theme::spacing();
         let space_xxs = spacing.space_xxs;
         let space_s = spacing.space_s;
 
-        let mut sidebar_items = column![].spacing(space_xxs).padding(space_xxs);
-
-        for (idx, entry) in self.applets.iter().enumerate() {
-            let is_active = idx == self.selected;
-
-            let item_content = row![
-                icon::from_name(entry.icon.as_str()).size(20).symbolic(true),
-                text::body(&entry.name),
-                cosmic::iced::widget::Space::new().width(Length::Fill),
+        let nav = |page: Page, name: &str, icon_name: &str| {
+            let content = row![
+                icon::from_name(icon_name.to_owned())
+                    .size(20)
+                    .symbolic(true),
+                text::body(name.to_owned()).width(Length::Fill),
             ]
-            .spacing(space_xxs)
+            .spacing(space_s)
             .align_y(Alignment::Center);
-
-            let btn = button::custom(item_content)
-                .on_press(Message::SelectApplet(idx))
-                .class(if is_active {
+            button::custom(content)
+                .on_press(Message::Navigate(page))
+                .class(if self.page == page {
                     nav_active_style()
                 } else {
                     nav_inactive_style()
-                });
+                })
+                .width(Length::Fill)
+                .padding([space_xxs, space_s])
+        };
+        let mut sidebar_items = column![
+            nav(Page::Overview, "Overview", "view-grid-symbolic"),
+            nav(Page::Discover, "Discover", "system-search-symbolic"),
+            nav(Page::About, "About", "help-about-symbolic"),
+        ]
+        .spacing(space_xxs)
+        .padding(space_xxs);
 
+        if !self.applets.is_empty() {
             sidebar_items = sidebar_items.push(
-                btn.width(Length::Fill)
-                    .padding([space_xxs, space_s, space_xxs, space_s]),
+                container(text::heading("Applet Settings"))
+                    .padding([space_s, space_s, space_xxs, space_s]),
             );
         }
-
-        container(sidebar_items)
-            .width(Length::Fixed(260.0))
+        for (idx, entry) in self.applets.iter().enumerate() {
+            sidebar_items = sidebar_items.push(nav(Page::Applet(idx), &entry.name, &entry.icon));
+        }
+        container(scrollable(sidebar_items).height(Length::Fill))
+            .width(Length::Fixed(if self.compact { 190.0 } else { 252.0 }))
             .height(Length::Fill)
             .style(|theme: &cosmic::Theme| {
                 let cosmic = theme.cosmic();
                 container::Style {
-                    background: Some(cosmic::iced::Background::Color(
-                        cosmic::iced::Color::from(cosmic.primary_container_color()),
-                    )),
+                    background: Some(cosmic::iced::Background::Color(cosmic::iced::Color::from(
+                        cosmic.primary_container_color(),
+                    ))),
                     border: cosmic::iced::Border {
                         radius: cosmic.corner_radii.radius_s.into(),
                         ..Default::default()
@@ -824,8 +1003,8 @@ impl SettingsApp {
             .into()
     }
 
-    fn page_view(&self) -> Element<'_, Message> {
-        let Some(entry) = self.applets.get(self.selected) else {
+    fn page_view(&self, idx: usize) -> Element<'_, Message> {
+        let Some(entry) = self.applets.get(idx) else {
             return text::body("No applet selected.").into();
         };
 
@@ -841,26 +1020,28 @@ impl SettingsApp {
         // If schema failed or not available, show fallback with "Open Settings" button
         if self.schema_error.is_some() || self.current_schema.is_none() {
             let mut items: Vec<Element<'_, Message>> = vec![text::title1(&entry.name).into()];
-            if let Some(desc) = self.current_schema.as_ref().and_then(|s| s.description.clone())
-            {
-                items.push(text::caption(desc).into());
-            }
+            items.push(self.applet_details(entry));
+            items.push(
+                text::body("Inline settings unavailable. Try the applet’s own settings window.")
+                    .into(),
+            );
             items.push(
                 cosmic::widget::button::standard("Open Settings")
-                    .on_press(Message::OpenSettings(self.selected))
+                    .on_press(Message::OpenSettings(idx))
                     .into(),
             );
             return settings::view_column(items).into();
         }
 
         let schema = self.current_schema.as_ref().unwrap();
-        let mut content_items: Vec<Element<'_, Message>> =
-            vec![text::title1(&schema.title).into()];
+        let mut content_items: Vec<Element<'_, Message>> = vec![text::title1(&schema.title).into()];
 
         // Description
         if let Some(ref desc) = schema.description {
             content_items.push(text::caption(desc.as_str()).into());
         }
+
+        content_items.push(self.applet_details(entry));
 
         // Render sections using settings::section() with pre-computed display data
         let mut dd_idx = 0usize;
@@ -952,10 +1133,7 @@ impl SettingsApp {
                         sec = sec.add(settings::item(
                             &item.label,
                             toggler(value).on_toggle(move |v| {
-                                Message::SettingChanged(
-                                    key.clone(),
-                                    serde_json::Value::Bool(v),
-                                )
+                                Message::SettingChanged(key.clone(), serde_json::Value::Bool(v))
                             }),
                         ));
                         has_items = true;
@@ -968,8 +1146,7 @@ impl SettingsApp {
                                 .get(&item.key)
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("");
-                            let selected =
-                                options.iter().position(|o| o.value == current_value);
+                            let selected = options.iter().position(|o| o.value == current_value);
                             let key = item.key.clone();
                             let opts = options.clone();
                             let labels = &self.dropdown_labels[dd_idx];
@@ -977,11 +1154,7 @@ impl SettingsApp {
                             sec = sec.add(settings::item(
                                 &item.label,
                                 cosmic::widget::dropdown(labels, selected, move |idx| {
-                                    Message::DropdownSelected(
-                                        key.clone(),
-                                        idx,
-                                        opts.clone(),
-                                    )
+                                    Message::DropdownSelected(key.clone(), idx, opts.clone())
                                 })
                                 .width(Length::Fixed(200.0)),
                             ));
@@ -1007,16 +1180,20 @@ impl SettingsApp {
                         let release_key = item.key.clone();
                         // The value can be typed as well as dragged. While
                         // typing, the box shows the text as typed.
-                        let shown = self.number_edits.get(&item.key).cloned().unwrap_or_else(|| {
-                            if value.fract() == 0.0 {
-                                format!("{}", value as i64)
-                            } else {
-                                format!("{:.2}", value)
-                                    .trim_end_matches('0')
-                                    .trim_end_matches('.')
-                                    .to_string()
-                            }
-                        });
+                        let shown =
+                            self.number_edits
+                                .get(&item.key)
+                                .cloned()
+                                .unwrap_or_else(|| {
+                                    if value.fract() == 0.0 {
+                                        format!("{}", value as i64)
+                                    } else {
+                                        format!("{:.2}", value)
+                                            .trim_end_matches('0')
+                                            .trim_end_matches('.')
+                                            .to_string()
+                                    }
+                                });
                         let edit_key = item.key.clone();
                         let submit_key = item.key.clone();
                         let unfocus_key = item.key.clone();
@@ -1067,19 +1244,18 @@ impl SettingsApp {
                             &item.label,
                             {
                                 let input = cosmic::widget::text_input(placeholder, display);
-                                if item.secure { input.password() } else { input }
+                                if item.secure {
+                                    input.password()
+                                } else {
+                                    input
+                                }
                             }
-                                .on_input(move |v| {
-                                    Message::TextEditing(key.clone(), v)
-                                })
-                                .on_submit(move |v| {
-                                    Message::SettingChanged(
-                                        key2.clone(),
-                                        serde_json::Value::String(v),
-                                    )
-                                })
-                                .on_unfocus(Message::TextUnfocused(key3))
-                                .width(Length::Fixed(250.0)),
+                            .on_input(move |v| Message::TextEditing(key.clone(), v))
+                            .on_submit(move |v| {
+                                Message::SettingChanged(key2.clone(), serde_json::Value::String(v))
+                            })
+                            .on_unfocus(Message::TextUnfocused(key3))
+                            .width(Length::Fixed(250.0)),
                         ));
                         txt_idx += 1;
                         has_items = true;
@@ -1143,8 +1319,7 @@ impl SettingsApp {
                                 has_items = false;
                             }
 
-                            content_items
-                                .push(self.render_list_widget(list_items));
+                            content_items.push(self.render_list_widget(list_items));
                         }
                         continue;
                     }
@@ -1190,11 +1365,9 @@ impl SettingsApp {
                                     .on_press(Message::ActionTriggered(action.id.clone()))
                                     .into()
                             }
-                            Some("suggested") => {
-                                cosmic::widget::button::suggested(&action.label)
-                                    .on_press(Message::ActionTriggered(action.id.clone()))
-                                    .into()
-                            }
+                            Some("suggested") => cosmic::widget::button::suggested(&action.label)
+                                .on_press(Message::ActionTriggered(action.id.clone()))
+                                .into(),
                             _ => cosmic::widget::button::standard(&action.label)
                                 .on_press(Message::ActionTriggered(action.id.clone()))
                                 .into(),
@@ -1277,8 +1450,7 @@ impl SettingsApp {
                         text::caption(msg),
                         cosmic::widget::button::suggested("Confirm")
                             .on_press(Message::ConfirmAction),
-                        cosmic::widget::button::standard("Cancel")
-                            .on_press(Message::CancelConfirm),
+                        cosmic::widget::button::standard("Cancel").on_press(Message::CancelConfirm),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
@@ -1289,16 +1461,12 @@ impl SettingsApp {
                     let aid = action.id.clone();
                     let iid = li.id.clone();
                     let btn: Element<'_, Message> = match action.style.as_deref() {
-                        Some("destructive") => {
-                            cosmic::widget::button::destructive(&action.label)
-                                .on_press(Message::ItemActionTriggered(aid, iid))
-                                .into()
-                        }
-                        Some("suggested") => {
-                            cosmic::widget::button::suggested(&action.label)
-                                .on_press(Message::ItemActionTriggered(aid, iid))
-                                .into()
-                        }
+                        Some("destructive") => cosmic::widget::button::destructive(&action.label)
+                            .on_press(Message::ItemActionTriggered(aid, iid))
+                            .into(),
+                        Some("suggested") => cosmic::widget::button::suggested(&action.label)
+                            .on_press(Message::ItemActionTriggered(aid, iid))
+                            .into(),
                         _ => cosmic::widget::button::standard(&action.label)
                             .on_press(Message::ItemActionTriggered(aid, iid))
                             .into(),
@@ -1309,9 +1477,8 @@ impl SettingsApp {
             }
 
             // Wrap in a card-styled container
-            let card = container(row_content.padding(8))
-                .width(Length::Fill)
-                .style(|theme: &cosmic::Theme| {
+            let card = container(row_content.padding(8)).width(Length::Fill).style(
+                |theme: &cosmic::Theme| {
                     let cosmic = theme.cosmic();
                     container::Style {
                         background: Some(Background::Color(
@@ -1323,7 +1490,8 @@ impl SettingsApp {
                         },
                         ..Default::default()
                     }
-                });
+                },
+            );
 
             col = col.push(card);
         }
@@ -1335,6 +1503,15 @@ impl SettingsApp {
 // ---------------------------------------------------------------------------
 // CLI protocol helpers
 // ---------------------------------------------------------------------------
+
+fn project_url(value: &str) -> Option<url::Url> {
+    let url = url::Url::parse(value).ok()?;
+    (url.scheme() == "https"
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then_some(url)
+}
 
 /// Extract the binary name from settings_cmd (first word).
 fn extract_binary(settings_cmd: &str) -> String {
@@ -1498,5 +1675,141 @@ fn nav_inactive_style() -> cosmic::theme::Button {
         disabled: Box::new(|theme| style(false, theme)),
         hovered: Box::new(hovered),
         pressed: Box::new(hovered),
+    }
+}
+
+impl AppletEntry {
+    pub fn parse(contents: &str) -> Result<Self, String> {
+        let entry: Self = serde_json::from_str(contents).map_err(|e| e.to_string())?;
+        if entry.protocol_version.unwrap_or(1) != 1 {
+            return Err("Expected protocol_version 1".into());
+        }
+        for (key, field) in [
+            ("name", &entry.name),
+            ("icon", &entry.icon),
+            ("applet_id", &entry.applet_id),
+            ("settings_cmd", &entry.settings_cmd),
+        ] {
+            if field.trim().is_empty() {
+                return Err(format!("Empty {key}"));
+            }
+        }
+        if entry
+            .repository
+            .as_deref()
+            .is_some_and(|link| project_url(link).is_none())
+        {
+            return Err("Expected an HTTPS repository URL without credentials".into());
+        }
+        Ok(entry)
+    }
+
+    fn metadata(&self) -> Option<String> {
+        match (&self.version, &self.developer) {
+            (Some(version), Some(author)) => Some(format!("v{version} · {author}")),
+            (Some(version), None) => Some(format!("v{version}")),
+            (None, author) => author.clone(),
+        }
+    }
+}
+
+fn web_link(label: &'static str, url: &'static str) -> Element<'static, Message> {
+    button::link(label)
+        .on_press(Message::OpenLink(url.into()))
+        .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = include_str!("../examples/example.json");
+
+    #[test]
+    fn registration_is_open_to_independent_applets() {
+        let example = AppletEntry::parse(SAMPLE).unwrap();
+        assert_eq!(
+            example.metadata().as_deref(),
+            Some("v1.0.0 · Example developer")
+        );
+        let legacy = AppletEntry::parse(
+            r#"{
+            "name":"Clock","applet_id":"org.example.Clock","icon":"clock",
+            "settings_cmd":"clock --settings-standalone"
+        }"#,
+        )
+        .unwrap();
+        assert!(legacy.metadata().is_none());
+        assert_eq!(extract_binary(&legacy.settings_cmd), "clock");
+    }
+
+    #[test]
+    fn malformed_registrations() {
+        let mut v: serde_json::Value = serde_json::from_str(SAMPLE).unwrap();
+        v["protocol_version"] = 2.into();
+        assert!(AppletEntry::parse(&v.to_string()).is_err());
+        v["protocol_version"] = 1.into();
+        v["settings_cmd"] = " ".into();
+        assert!(AppletEntry::parse(&v.to_string()).is_err());
+    }
+
+    #[test]
+    fn links_are_web_urls() {
+        assert!(project_url("https://orbit.system76.com/").is_some());
+        for url in [
+            "file:///tmp/file",
+            "--help",
+            "https://name:pass@example.com/",
+            "http://example.com",
+        ] {
+            assert!(project_url(url).is_none());
+        }
+    }
+
+    #[test]
+    fn navigating_away_discards_late_settings_results() {
+        let (_, rx) = std::sync::mpsc::channel();
+        let example = AppletEntry::parse(SAMPLE).unwrap();
+        let mut app = SettingsApp::new(Core::default(), Page::Overview, vec![example], rx);
+        assert!(app.current_entry().is_none());
+        let _ = app.update(Message::Navigate(Page::Applet(0)));
+        assert!(app.schema_loading);
+        let previous = app.generation;
+        let _ = app.update(Message::Navigate(Page::Discover));
+        let schema = serde_json::from_str(r#"{"title":"Clock","sections":[]}"#).unwrap();
+        let _ = app.update(Message::RefreshSchemaLoaded(previous, Ok(schema)));
+        let _ = app.update(Message::SchemaLoaded(previous, Err("closed".into())));
+        let _ = app.update(Message::SettingApplied(previous, Ok("saved".into())));
+        assert!(app.current_schema.is_none());
+        assert!(app.schema_error.is_none());
+        assert!(app.status_message.is_empty());
+        assert!(!app.schema_loading);
+    }
+
+    #[test]
+    fn sample_settings_round_trip() {
+        let dir = std::env::temp_dir().join(format!("extras-example-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let run = |args: &[&str]| {
+            let output = std::process::Command::new("python3")
+                .arg("examples/extras-example-clock")
+                .env("XDG_CONFIG_HOME", &dir)
+                .args(args)
+                .output()
+                .unwrap();
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let seconds = || {
+            let page: SettingsSchema =
+                serde_json::from_str(&run(&["--settings-describe"])).unwrap();
+            page.sections[0].items[0].value.as_bool().unwrap()
+        };
+        assert!(!seconds());
+        assert!(parse_response(&run(&["--settings-set", "seconds", "true"]), "example").is_ok());
+        assert!(seconds());
+        assert!(parse_response(&run(&["--settings-set", "seconds", "42"]), "example").is_err());
+        assert!(parse_response(&run(&["--settings-action", "reset"]), "example").is_ok());
+        assert!(!seconds());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

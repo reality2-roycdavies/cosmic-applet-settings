@@ -8,7 +8,6 @@ description = "Unified settings app for custom COSMIC applets"
 keywords = ["cosmic-desktop", "settings", "cosmic-applet", "linux", "system76"]
 categories = ["gui"]
 repository = "https://github.com/reality2-roycdavies/cosmic-applet-settings"
-homepage = "https://github.com/reality2-roycdavies/cosmic-applet-settings"
 
 [dependencies]
 # COSMIC GUI toolkit (full app, not applet)
@@ -25,6 +24,8 @@ tokio = { version = "1", features = ["process"] }
 
 # Runtime detection
 dirs = "5"
+ron = "0.12"
+url = "2"
 
 # Registration file parsing
 serde = { version = "1", features = ["derive"] }

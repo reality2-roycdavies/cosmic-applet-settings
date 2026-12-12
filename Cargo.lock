@@ -904,9 +904,11 @@ version = "0.1.5"
 dependencies = [
  "dirs 5.0.1",
  "libcosmic",
+ "ron",
  "serde",
  "serde_json",
  "tokio",
+ "url",
 ]
 
 [[package]]

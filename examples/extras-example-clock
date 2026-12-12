@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Example settings provider. Does not require a panel process."""
+import json
+import os
+import sys
+from pathlib import Path
+
+config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+path = config / "extras-example-clock" / "seconds.json"
+
+
+def reply(ok, message):
+    print(json.dumps({"ok": ok, "message": message}))
+    sys.exit(0 if ok else 1)
+
+
+def main(args):
+    if args == ["--settings-describe"]:
+        enabled = path.exists() and json.loads(path.read_text()) is True
+        print(json.dumps({
+            "title": "Example Clock",
+            "description": "A sample settings page for third-party developers.",
+            "sections": [{
+                "title": "Display",
+                "items": [{"type": "toggle", "key": "seconds",
+                           "label": "Show seconds", "value": enabled}],
+            }],
+            "actions": [{"id": "reset", "label": "Reset",
+                         "confirm": "Restore the default clock settings?"}],
+        }))
+    elif len(args) == 3 and args[:2] == ["--settings-set", "seconds"]:
+        value = json.loads(args[2])
+        if not isinstance(value, bool):
+            reply(False, "Expected a JSON boolean")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value))
+        reply(True, "Clock settings saved")
+    elif args == ["--settings-action", "reset"]:
+        path.unlink(missing_ok=True)
+        reply(True, "Clock settings reset")
+    else:
+        reply(False, "Unknown command or setting")
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (OSError, ValueError) as error:
+        reply(False, str(error))

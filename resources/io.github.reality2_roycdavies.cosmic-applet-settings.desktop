@@ -1,5 +1,7 @@
 [Desktop Entry]
-Name=Applet Settings
+Name=COSMIC Extras
+GenericName=Applet Settings
+Keywords=Applet Settings;Panel;Dock;Orbit;
 Comment=Unified settings for custom COSMIC applets
 Exec=cosmic-applet-settings
 Icon=io.github.reality2_roycdavies.cosmic-applet-settings

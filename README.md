@@ -1,108 +1,34 @@
-# COSMIC Applet Settings
+# COSMIC Extras
 
-A unified settings application for custom COSMIC desktop applets. Provides a single settings window that dynamically discovers registered applets and renders their configuration inline using a JSON-based CLI protocol.
+COSMIC Extras brings settings for community applets together in one window. The executable remains `cosmic-applet-settings` so applets can open their own settings directly.
 
-![License](https://img.shields.io/badge/license-MIT-blue.svg)
-![Rust](https://img.shields.io/badge/rust-2021-orange.svg)
-![COSMIC](https://img.shields.io/badge/desktop-COSMIC-purple.svg)
+![COSMIC Extras overview with eight registered applets](screenshots/hub-overview.png)
 
-## Features
+## Using COSMIC Extras
 
-- **Dynamic Discovery**: Automatically finds registered applets via JSON descriptor files
-- **Inline Settings**: Renders applet configuration directly — no separate windows needed
-- **Rich Widget Protocol**: Supports toggle, select, slider, number, text, info, image preview, and scrollable list widgets
-- **Per-Item Actions**: List items can have their own action buttons (e.g. Apply, Delete)
-- **Confirmation Flow**: Destructive actions show inline Confirm/Cancel before executing
-- **Live Refresh**: Applets can specify a refresh interval for automatic UI updates (e.g. timer status)
-- **Conditional Visibility**: Settings can be shown/hidden based on the value of other settings
-- **Native COSMIC UI**: Built with libcosmic for a native look and feel
+- **Overview** lists every registered applet, including ones you haven’t added to the panel or dock. Choose **Refresh** after installing or removing an applet or changing your panel layout.
+- **Applet Settings** opens the selected applet’s controls. When inline settings are unavailable, **Open Settings** runs the applet’s standalone command.
+- **Discover** opens the [COSMIC Orbit catalogue](https://orbit.system76.com/) and its [project submission form](https://orbit.system76.com/contribute/) in your browser. Follow each project’s own installation instructions.
+- **About** shows the version of COSMIC Extras and links to this project.
 
-## How It Works
+“Active” means the applet appears in a COSMIC panel or dock configuration. The overview reads local registration and layout files without starting applets. An entry can remain after an incomplete uninstall. Versions, developer names and project links come from the registration file, so older registrations may omit them.
 
-### Applet Registration
+Any developer can integrate an applet, in any language. Orbit listing is optional. See the [registration and settings protocol](PROTOCOL.md) and the [working Python example](examples/extras-example-clock).
 
-Each applet registers itself by placing a JSON descriptor in `~/.config/cosmic-applet-settings/registry/`:
+## Compatible applets
 
-```json
-{
-  "name": "Bing Wallpaper",
-  "icon": "io.github.reality2_roycdavies.cosmic-bing-wallpaper-symbolic",
-  "applet_id": "io.github.reality2_roycdavies.cosmic-bing-wallpaper",
-  "settings_cmd": "cosmic-bing-wallpaper"
-}
-```
+These projects ship registration files. COSMIC Extras discovers other applets through the same protocol.
 
-### CLI Settings Protocol
-
-The hub communicates with applets via three CLI commands:
-
-| Command | Purpose |
-|---------|---------|
-| `<binary> --settings-describe` | Returns a JSON schema describing all settings, sections, and actions |
-| `<binary> --settings-set <key> <json_value>` | Updates a setting value |
-| `<binary> --settings-action <action_id> [<item_id>]` | Triggers an action (with optional item ID for per-item actions) |
-
-### Schema Format
-
-The `--settings-describe` output defines the full UI:
-
-```json
-{
-  "title": "My Applet",
-  "description": "Optional description text.",
-  "refresh_interval": 10,
-  "sections": [
-    {
-      "title": "Section Name",
-      "actions": [
-        {"id": "fetch", "label": "Fetch Now", "style": "suggested"}
-      ],
-      "items": [
-        {"type": "image", "key": "preview", "label": "", "value": "/path/to/image.jpg", "height": 280.0},
-        {"type": "info", "key": "status", "label": "Status", "value": "Active"},
-        {"type": "toggle", "key": "enabled", "label": "Enable Feature", "value": true},
-        {"type": "select", "key": "mode", "label": "Mode", "value": "auto",
-         "options": [{"value": "auto", "label": "Automatic"}, {"value": "manual", "label": "Manual"}]},
-        {"type": "slider", "key": "hour", "label": "Hour", "value": 8, "min": 0, "max": 23, "step": 1, "unit": ":00",
-         "visible_when": {"key": "enabled", "equals": true}},
-        {"type": "text", "key": "name", "label": "Name", "value": "default", "placeholder": "Enter name"},
-        {"type": "list", "key": "history", "label": "", "value": null,
-         "list_items": [
-           {
-             "id": "item-1", "image": "/path/to/thumb.jpg",
-             "title": "Item Title", "subtitle": "Details",
-             "actions": [
-               {"id": "apply", "label": "Apply", "style": "suggested"},
-               {"id": "delete", "label": "Delete", "style": "destructive", "confirm": "Delete this item?"}
-             ]
-           }
-         ]}
-      ]
-    }
-  ],
-  "actions": [
-    {"id": "global_action", "label": "Do Something", "style": "standard"}
-  ]
-}
-```
-
-### Widget Types
-
-| Type | Description |
-|------|-------------|
-| `toggle` | Boolean on/off switch |
-| `select` | Dropdown with predefined options |
-| `slider` | Numeric range with step and unit; the value can be dragged or typed |
-| `number` | Whole number with `min` and `max`; shown like a slider and sent as an integer |
-| `text` | Text input with placeholder and submit-on-enter. With `"secure": true` the field is masked and saved only on Enter or when it loses focus (for API keys and other secrets) |
-| `info` | Read-only label/value display |
-| `image` | Image preview with configurable height, card-styled container |
-| `list` | Scrollable list of items with thumbnails and per-item action buttons |
-
-## Screenshots
-
-![Settings hub overview showing all applets](screenshots/hub-overview.png)
-*The settings hub showing all registered applets*
+| Applet | Purpose |
+|---|---|
+| [AI Assistant](https://github.com/reality2-roycdavies/cosmic-ai-applet) | Local and cloud AI assistant |
+| [Bing Wallpaper](https://github.com/reality2-roycdavies/cosmic-bing-wallpaper) | Daily Bing wallpaper |
+| [Clevetura TouchOnKeys](https://github.com/reality2-roycdavies/cosmic-clevetura) | Clevetura keyboard configuration |
+| [Cosmic Konnect](https://github.com/reality2-roycdavies/cosmic-konnect) | Desktop and [Android phone](https://github.com/reality2-roycdavies/cosmic-konnect-android) connectivity |
+| [Pie Menu](https://github.com/reality2-roycdavies/cosmic-pie-menu) | Radial application launcher |
+| [RunKat](https://github.com/reality2-roycdavies/cosmic-runkat) | Animated CPU indicator |
+| [Tailscale VPN](https://github.com/reality2-roycdavies/cosmic-tailscale) | Tailscale VPN controls |
+| [WiFi Hotspot](https://github.com/reality2-roycdavies/cosmic-hotspot) | Wi-Fi hotspot controls |
 
 ## Installation
 
@@ -154,48 +80,17 @@ just uninstall-local   # Remove installed files
 just uninstall-local
 ```
 
-## Usage
+## Commands
 
-```bash
-# Open settings (discovers all registered applets)
+Launch the overview or jump directly to a registered applet, including an inactive one.
+
+```sh
 cosmic-applet-settings
-
-# Open directly to a specific applet's page
 cosmic-applet-settings io.github.reality2_roycdavies.cosmic-bing-wallpaper
 ```
 
-## Managed Applets
+Run the tests from this repository with `cargo test --locked`. The example test uses Python 3.8 or newer. Browser links use `xdg-open`.
 
-This settings app provides configuration for the following COSMIC applets:
+## Licence
 
-| Applet | Description |
-|--------|-------------|
-| **[cosmic-runkat](https://github.com/reality2-roycdavies/cosmic-runkat)** | Animated running cat CPU indicator for the panel |
-| **[cosmic-bing-wallpaper](https://github.com/reality2-roycdavies/cosmic-bing-wallpaper)** | Daily Bing wallpaper manager with auto-update |
-| **[cosmic-pie-menu](https://github.com/reality2-roycdavies/cosmic-pie-menu)** | Radial/pie menu app launcher with gesture support |
-| **[cosmic-tailscale](https://github.com/reality2-roycdavies/cosmic-tailscale)** | Tailscale VPN status and control applet |
-| **[cosmic-hotspot](https://github.com/reality2-roycdavies/cosmic-hotspot)** | WiFi hotspot toggle applet |
-
-### Other Related Projects
-
-| Project | Description |
-|---------|-------------|
-| **[cosmic-konnect](https://github.com/reality2-roycdavies/cosmic-konnect)** | Device connectivity and sync between Linux and Android |
-| **[cosmic-konnect-android](https://github.com/reality2-roycdavies/cosmic-konnect-android)** | Android companion app for Cosmic Konnect |
-
-## Adding Protocol Support to Your Applet
-
-To make your applet configurable via this hub:
-
-1. Implement `--settings-describe` to output a JSON schema
-2. Implement `--settings-set <key> <json_value>` to apply changes (respond with `{"ok": true, "message": "..."}`)
-3. Implement `--settings-action <action_id> [<item_id>]` for buttons (same response format)
-4. Place a registry descriptor JSON in `~/.config/cosmic-applet-settings/registry/`
-
-## License
-
-MIT License - See [LICENSE](LICENSE) for details.
-
-## Acknowledgments
-
-- [System76](https://system76.com/) for the COSMIC desktop environment
+[MIT](LICENSE). Built with [libcosmic](https://github.com/pop-os/libcosmic) for the [COSMIC desktop](https://system76.com/cosmic).

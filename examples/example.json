@@ -1,0 +1,9 @@
+{
+    "name": "Example Clock",
+    "applet_id": "org.example.Clock",
+    "icon": "alarm-symbolic",
+    "settings_cmd": "extras-example-clock",
+    "protocol_version": 1,
+    "version": "1.0.0",
+    "developer": "Example developer"
+}
